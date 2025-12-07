@@ -1,4 +1,4 @@
-import type { Route } from "./+types/dashboard";
+import type { Route } from "./+types/geo";
 import { useAuth } from "~/hooks/useAuth";
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -19,7 +19,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   return null;
 }
 
-export default function Dashboard({ loaderData }: Route.ComponentProps) {
+export default function Geo({ loaderData }: Route.ComponentProps) {
   const { logout } = useAuth();
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);

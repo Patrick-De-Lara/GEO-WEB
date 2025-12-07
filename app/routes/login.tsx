@@ -68,7 +68,7 @@ export default function Login() {
         localStorage.setItem("remember_me", "true");
       }
       
-      window.location.href = "/dashboard";
+      window.location.href = "/geo";
     }
   }, [actionData]);
 
@@ -78,7 +78,7 @@ export default function Login() {
     const expiresAt = localStorage.getItem("expires_at");
     
     if (token && expiresAt && new Date(expiresAt) > new Date()) {
-      window.location.href = "/dashboard";
+      window.location.href = "/geo";
       return null;
     }
   }
