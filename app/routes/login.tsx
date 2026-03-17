@@ -1,4 +1,4 @@
-import { Form, redirect, useActionData, useNavigation } from "react-router";
+import { Form, useActionData, useNavigation } from "react-router";
 import type { Route } from "./+types/login";
 import React from "react";
 
@@ -15,6 +15,107 @@ export async function action({ request }: Route.ActionArgs) {
   const remember = formData.get("remember");
 
   const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
+  const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+  const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
+  const emailValue = typeof email === "string" ? email : "";
+  const passwordValue = typeof password === "string" ? password : "";
+
+  let supabaseError: string | null = null;
+  let publicUserError: string | null = null;
+  let shouldFallbackToLocal = true;
+
+  // Try Supabase Auth first when configured.
+  if (SUPABASE_URL && SUPABASE_ANON_KEY && emailValue && passwordValue) {
+    try {
+      const supabaseResponse = await fetch(
+        `${SUPABASE_URL}/auth/v1/token?grant_type=password`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({
+            email: emailValue,
+            password: passwordValue,
+          }),
+        }
+      );
+
+      const supabaseData = await supabaseResponse.json();
+
+      if (supabaseResponse.ok && supabaseData?.access_token) {
+        const expiresIn = Number(supabaseData.expires_in || 3600);
+        const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+
+        return {
+          success: true,
+          token: supabaseData.access_token,
+          user: supabaseData.user,
+          expires_at: expiresAt,
+          auth_provider: "supabase_auth",
+          remember: remember ? "true" : "false",
+        };
+      }
+
+      supabaseError =
+        supabaseData?.error_description ||
+        supabaseData?.msg ||
+        `Supabase login failed (${supabaseResponse.status})`;
+
+      // Keep fallback enabled because Laravel and Supabase can have different user stores.
+      shouldFallbackToLocal = true;
+    } catch (error) {
+      supabaseError = error instanceof Error ? error.message : "Supabase fetch failed";
+    }
+  }
+
+  // Optional: authenticate against public.users via a secure RPC.
+  // Expected RPC response shape: { token, user, expires_at }.
+  if (SUPABASE_URL && SUPABASE_ANON_KEY && emailValue && passwordValue) {
+    try {
+      const rpcResponse = await fetch(`${SUPABASE_URL}/rest/v1/rpc/login_public_user`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "apikey": SUPABASE_ANON_KEY,
+          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+        },
+        body: JSON.stringify({
+          p_email: emailValue,
+          p_password: passwordValue,
+        }),
+      });
+
+      const rpcData = await rpcResponse.json();
+
+      if (rpcResponse.ok && rpcData?.token && rpcData?.user) {
+        return {
+          success: true,
+          token: rpcData.token,
+          user: rpcData.user,
+          expires_at:
+            rpcData.expires_at || new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          auth_provider: "supabase_public",
+          remember: remember ? "true" : "false",
+        };
+      }
+
+      publicUserError = rpcData?.message || `Public user login failed (${rpcResponse.status})`;
+    } catch (error) {
+      publicUserError = error instanceof Error ? error.message : "Public user RPC failed";
+    }
+  }
+
+  if (supabaseError && !shouldFallbackToLocal) {
+    return {
+      error: `Supabase failed: ${supabaseError}`,
+    };
+  }
 
   try {
     const response = await fetch(`${API_URL}/login`, {
@@ -23,7 +124,7 @@ export async function action({ request }: Route.ActionArgs) {
         "Content-Type": "application/json",
         "Accept": "application/json",
       },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email: emailValue, password: passwordValue }),
     });
 
     const data = await response.json();
@@ -42,13 +143,23 @@ export async function action({ request }: Route.ActionArgs) {
         token: data.data.token,
         user: data.data.user,
         expires_at: data.data.expires_at,
+        auth_provider: "local_api",
         remember: remember ? "true" : "false",
       };
     }
 
     return { error: "Login failed" };
   } catch (error) {
-    return { error: "Network error. Please try again." };
+    const localError = error instanceof Error ? error.message : "Local API fetch failed";
+    return {
+      error: [
+        supabaseError ? `Supabase failed: ${supabaseError}` : null,
+        publicUserError ? `Public users failed: ${publicUserError}` : null,
+        `Local API failed: ${localError}`,
+      ]
+        .filter(Boolean)
+        .join(". "),
+    };
   }
 }
 
@@ -63,6 +174,7 @@ export default function Login() {
       localStorage.setItem("auth_token", actionData.token);
       localStorage.setItem("user", JSON.stringify(actionData.user));
       localStorage.setItem("expires_at", actionData.expires_at);
+      localStorage.setItem("auth_provider", actionData.auth_provider || "local_api");
       
       if (actionData.remember === "true") {
         localStorage.setItem("remember_me", "true");

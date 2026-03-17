@@ -9,6 +9,11 @@ export function getUser(): any | null {
   return userStr ? JSON.parse(userStr) : null;
 }
 
+export function getAuthProvider(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("auth_provider");
+}
+
 export function isAuthenticated(): boolean {
   const token = getAuthToken();
   const expiresAt = localStorage.getItem("expires_at");
@@ -32,6 +37,7 @@ export function clearAuth(): void {
   localStorage.removeItem("auth_token");
   localStorage.removeItem("user");
   localStorage.removeItem("expires_at");
+  localStorage.removeItem("auth_provider");
   localStorage.removeItem("remember_me");
 }
 

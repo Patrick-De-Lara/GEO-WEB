@@ -31,12 +31,32 @@ export default function Geo({ loaderData }: Route.ComponentProps) {
   const markerRef = useRef<any>(null);
   const mapContainerRef = useRef<HTMLDivElement>(null);
 
+  const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+  const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  const SUPABASE_IP_SEARCH_RPC = import.meta.env.VITE_SUPABASE_IP_SEARCH_RPC || "ip_search";
+
   useEffect(() => {
     const checkAuth = async () => {
       const token = localStorage.getItem("auth_token");
+      const authProvider = localStorage.getItem("auth_provider");
+      const localUser = localStorage.getItem("user");
+      const isUuidToken = Boolean(
+        token &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token)
+      );
       
       if (!token) {
         window.location.href = "/login";
+        return;
+      }
+
+      // Non-Laravel tokens (Supabase/public RPC) should not be validated against /api/check.
+      if ((authProvider && authProvider !== "local_api") || (!authProvider && isUuidToken)) {
+        if (!authProvider && isUuidToken) {
+          localStorage.setItem("auth_provider", "supabase_public");
+        }
+        setUser(localUser ? JSON.parse(localUser) : null);
+        setLoading(false);
         return;
       }
 
@@ -104,26 +124,65 @@ export default function Geo({ loaderData }: Route.ComponentProps) {
     setSearching(true);
 
     const token = localStorage.getItem("auth_token");
+    const authProvider = localStorage.getItem("auth_provider");
+    const userStr = localStorage.getItem("user");
+    const currentUser = userStr ? JSON.parse(userStr) : null;
     const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
 
     try {
-      const response = await fetch(`${API_URL}/ip/search`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "application/json",
-          "Authorization": `Bearer ${token}`,
-        },
-        body: JSON.stringify({ ip_address: ipAddress }),
-      });
+      const useSupabase = Boolean(
+        authProvider &&
+          authProvider !== "local_api" &&
+          SUPABASE_URL &&
+          SUPABASE_ANON_KEY
+      );
 
-      const data = await response.json();
+      let data: any;
+      let responseOk = false;
 
-      if (response.ok && data.success) {
-        setLocationData(data.data);
+      if (useSupabase) {
+        const response = await fetch(
+          `${SUPABASE_URL}/rest/v1/rpc/${SUPABASE_IP_SEARCH_RPC}`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "apikey": SUPABASE_ANON_KEY,
+              "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+            },
+            body: JSON.stringify({
+              p_ip_address: ipAddress,
+              p_user_id: currentUser?.id ?? null,
+            }),
+          }
+        );
+
+        data = await response.json();
+        responseOk = response.ok;
+      } else {
+        const response = await fetch(`${API_URL}/ip/search`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ip_address: ipAddress }),
+        });
+
+        data = await response.json();
+        responseOk = response.ok;
+      }
+
+      const payload = data?.data ?? data;
+      const success = data?.success ?? responseOk;
+
+      if (success && payload) {
+        setLocationData(payload);
         
         // Update map
-        if (mapRef.current && data.data.latitude && data.data.longitude) {
+        if (mapRef.current && payload.latitude && payload.longitude) {
           const L = await import("leaflet");
           
           // Remove existing marker
@@ -132,25 +191,25 @@ export default function Geo({ loaderData }: Route.ComponentProps) {
           }
 
           // Add new marker
-          markerRef.current = L.marker([data.data.latitude, data.data.longitude])
+          markerRef.current = L.marker([payload.latitude, payload.longitude])
             .addTo(mapRef.current)
             .bindPopup(`
               <div class="text-sm">
-                <strong>${data.data.city_name}, ${data.data.country_name}</strong><br/>
-                IP: ${data.data.ip_address}<br/>
-                Region: ${data.data.region_name}<br/>
-                Coordinates: ${data.data.latitude}, ${data.data.longitude}
+                <strong>${payload.city_name}, ${payload.country_name}</strong><br/>
+                IP: ${payload.ip_address}<br/>
+                Region: ${payload.region_name}<br/>
+                Coordinates: ${payload.latitude}, ${payload.longitude}
               </div>
             `)
             .openPopup();
 
           // Fly to location
-          mapRef.current.flyTo([data.data.latitude, data.data.longitude], 10, {
+          mapRef.current.flyTo([payload.latitude, payload.longitude], 10, {
             duration: 2
           });
         }
       } else {
-        setError(data.message || "IP address not found");
+        setError(data?.message || "IP address not found");
         setLocationData(null);
       }
     } catch (err) {

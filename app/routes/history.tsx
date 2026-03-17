@@ -33,16 +33,40 @@ export default function History({ loaderData }: Route.ComponentProps) {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
 
+  const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
+  const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
+  const SUPABASE_HISTORY_RPC = import.meta.env.VITE_SUPABASE_IP_HISTORY_RPC || "ip_history";
+  const SUPABASE_STATS_RPC = import.meta.env.VITE_SUPABASE_IP_STATS_RPC || "ip_stats";
+  const SUPABASE_DELETE_RPC = import.meta.env.VITE_SUPABASE_IP_DELETE_RPC || "ip_history_delete";
+  const SUPABASE_CLEAR_RPC = import.meta.env.VITE_SUPABASE_IP_CLEAR_RPC || "ip_history_clear";
+
   useEffect(() => {
     const checkAuth = async () => {
       const token = localStorage.getItem("auth_token");
+      const authProvider = localStorage.getItem("auth_provider");
+      const localUser = localStorage.getItem("user");
+      const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
+      const isUuidToken = Boolean(
+        token &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token)
+      );
       
       if (!token) {
         window.location.href = "/login";
         return;
       }
 
-      const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
+      // Non-Laravel tokens (Supabase/public RPC) should not be validated against /api/check.
+      if ((authProvider && authProvider !== "local_api") || (!authProvider && isUuidToken)) {
+        if (!authProvider && isUuidToken) {
+          localStorage.setItem("auth_provider", "supabase_public");
+        }
+        setUser(localUser ? JSON.parse(localUser) : null);
+        await fetchHistory(token, API_URL);
+        await fetchStats(token, API_URL);
+        setLoading(false);
+        return;
+      }
 
       try {
         const response = await fetch(`${API_URL}/check`, {
@@ -77,6 +101,34 @@ export default function History({ loaderData }: Route.ComponentProps) {
 
   const fetchHistory = async (token: string, apiUrl: string) => {
     try {
+      const authProvider = localStorage.getItem("auth_provider");
+      const userStr = localStorage.getItem("user");
+      const currentUser = userStr ? JSON.parse(userStr) : null;
+      const useSupabase = Boolean(
+        authProvider &&
+          authProvider !== "local_api" &&
+          SUPABASE_URL &&
+          SUPABASE_ANON_KEY
+      );
+
+      if (useSupabase) {
+        const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${SUPABASE_HISTORY_RPC}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({ p_user_id: currentUser?.id ?? null }),
+        });
+
+        const data = await response.json();
+        const rows = data?.data ?? data;
+        setHistory(Array.isArray(rows) ? rows : []);
+        return;
+      }
+
       const response = await fetch(`${apiUrl}/ip/history`, {
         method: "GET",
         headers: {
@@ -97,6 +149,36 @@ export default function History({ loaderData }: Route.ComponentProps) {
 
   const fetchStats = async (token: string, apiUrl: string) => {
     try {
+      const authProvider = localStorage.getItem("auth_provider");
+      const userStr = localStorage.getItem("user");
+      const currentUser = userStr ? JSON.parse(userStr) : null;
+      const useSupabase = Boolean(
+        authProvider &&
+          authProvider !== "local_api" &&
+          SUPABASE_URL &&
+          SUPABASE_ANON_KEY
+      );
+
+      if (useSupabase) {
+        const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${SUPABASE_STATS_RPC}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({ p_user_id: currentUser?.id ?? null }),
+        });
+
+        const data = await response.json();
+        const statsData = data?.data ?? data;
+        if (statsData) {
+          setStats(statsData);
+        }
+        return;
+      }
+
       const response = await fetch(`${apiUrl}/ip/stats`, {
         method: "GET",
         headers: {
@@ -117,9 +199,38 @@ export default function History({ loaderData }: Route.ComponentProps) {
 
   const handleDelete = async (id: number) => {
     const token = localStorage.getItem("auth_token");
+    const authProvider = localStorage.getItem("auth_provider");
+    const userStr = localStorage.getItem("user");
+    const currentUser = userStr ? JSON.parse(userStr) : null;
     const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
 
     try {
+      const useSupabase = Boolean(
+        authProvider &&
+          authProvider !== "local_api" &&
+          SUPABASE_URL &&
+          SUPABASE_ANON_KEY
+      );
+
+      if (useSupabase) {
+        const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${SUPABASE_DELETE_RPC}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({ p_id: id, p_user_id: currentUser?.id ?? null }),
+        });
+
+        if (response.ok) {
+          setHistory(history.filter((item) => item.id !== id));
+          await fetchStats(token!, API_URL);
+        }
+        return;
+      }
+
       const response = await fetch(`${API_URL}/ip/history/${id}`, {
         method: "DELETE",
         headers: {
@@ -141,9 +252,38 @@ export default function History({ loaderData }: Route.ComponentProps) {
     if (!confirm("Are you sure you want to clear all history?")) return;
 
     const token = localStorage.getItem("auth_token");
+    const authProvider = localStorage.getItem("auth_provider");
+    const userStr = localStorage.getItem("user");
+    const currentUser = userStr ? JSON.parse(userStr) : null;
     const API_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api";
 
     try {
+      const useSupabase = Boolean(
+        authProvider &&
+          authProvider !== "local_api" &&
+          SUPABASE_URL &&
+          SUPABASE_ANON_KEY
+      );
+
+      if (useSupabase) {
+        const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${SUPABASE_CLEAR_RPC}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "apikey": SUPABASE_ANON_KEY,
+            "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({ p_user_id: currentUser?.id ?? null }),
+        });
+
+        if (response.ok) {
+          setHistory([]);
+          await fetchStats(token!, API_URL);
+        }
+        return;
+      }
+
       const response = await fetch(`${API_URL}/ip/history`, {
         method: "DELETE",
         headers: {
@@ -182,7 +322,7 @@ export default function History({ loaderData }: Route.ComponentProps) {
                 Search History
               </h1>
               <Link
-                to="/dashboard"
+                to="/geo"
                 className="px-4 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded-lg transition text-sm"
               >
                 Back to Map
